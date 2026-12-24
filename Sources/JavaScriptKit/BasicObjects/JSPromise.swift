@@ -132,7 +132,9 @@ public final class JSPromise: JSBridgedClass {
         let closure = JSOneshotClosure {
             success($0[0]).jsValue
         }
-        return JSPromise(unsafelyWrapping: jsObject.then!(closure).object!)
+        let promise = JSPromise(unsafelyWrapping: jsObject.then!(closure).object!)
+        releaseWhenSettled(closure)
+        return promise
     }
 
     #if compiler(>=5.5) && (!hasFeature(Embedded) || os(WASI))
@@ -145,7 +147,9 @@ public final class JSPromise: JSBridgedClass {
         let closure = JSOneshotClosure.async { arguments throws(JSException) -> JSValue in
             return try await success(arguments[0])
         }
-        return JSPromise(unsafelyWrapping: jsObject.then!(closure).object!)
+        let promise = JSPromise(unsafelyWrapping: jsObject.then!(closure).object!)
+        releaseWhenSettled(closure)
+        return promise
     }
     #endif
 
@@ -161,6 +165,7 @@ public final class JSPromise: JSBridgedClass {
         let failureClosure = JSOneshotClosure {
             failure($0[0]).jsValue
         }
+        successClosure.releaseTogether(with: failureClosure)
         return JSPromise(unsafelyWrapping: jsObject.then!(successClosure, failureClosure).object!)
     }
 
@@ -178,6 +183,7 @@ public final class JSPromise: JSBridgedClass {
         let failureClosure = JSOneshotClosure.async { arguments throws(JSException) -> JSValue in
             try await failure(arguments[0]).jsValue
         }
+        successClosure.releaseTogether(with: failureClosure)
         return JSPromise(unsafelyWrapping: jsObject.then!(successClosure, failureClosure).object!)
     }
     #endif
@@ -192,7 +198,9 @@ public final class JSPromise: JSBridgedClass {
         let closure = JSOneshotClosure {
             failure($0[0]).jsValue
         }
-        return .init(unsafelyWrapping: jsObject.catch!(closure).object!)
+        let promise = JSPromise(unsafelyWrapping: jsObject.catch!(closure).object!)
+        releaseWhenSettled(closure)
+        return promise
     }
 
     #if compiler(>=5.5) && (!hasFeature(Embedded) || os(WASI))
@@ -205,9 +213,23 @@ public final class JSPromise: JSBridgedClass {
         let closure = JSOneshotClosure.async { arguments throws(JSException) -> JSValue in
             try await failure(arguments[0]).jsValue
         }
-        return .init(unsafelyWrapping: jsObject.catch!(closure).object!)
+        let promise = JSPromise(unsafelyWrapping: jsObject.catch!(closure).object!)
+        releaseWhenSettled(closure)
+        return promise
     }
     #endif
+
+    /// Releases a closure that handles only one of the two outcomes, in case of the other one.
+    ///
+    /// Call this after the closure was passed to the promise, so that the closure runs first.
+    private func releaseWhenSettled(_ closure: JSOneshotClosure) {
+        let release = JSOneshotClosure { _ in
+            closure.release()
+            return .undefined
+        }
+        // The promise that this makes is never rejected, so it does not cause an unhandled rejection.
+        _ = jsObject.then!(release, release)
+    }
 
     /// Schedules the `failure` closure to be invoked on either successful or rejected
     /// completion of `self`.
