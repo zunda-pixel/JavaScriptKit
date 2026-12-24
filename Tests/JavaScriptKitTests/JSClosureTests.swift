@@ -136,4 +136,127 @@ class JSClosureTests: XCTestCase {
             XCTAssertEqual(obj["c\(i)"].function!(), .number(Double(i)))
         }
     }
+
+    /// Makes closures right after `releaseAgain` and checks that all of them can still be called.
+    ///
+    /// A closure that was released must not share its ID with one that was made later.
+    private func checkClosuresSurvive(_ makeReleased: () -> [() -> Void], line: UInt = #line) {
+        let releaseAgain = makeReleased()
+        let closures = (0..<200).map { index in JSClosure { _ in .number(Double(index)) } }
+        for release in releaseAgain { release() }
+        for (index, closure) in closures.enumerated() {
+            let result = try? closure.throws()
+            XCTAssertEqual(result, .number(Double(index)), line: line)
+            #if JAVASCRIPTKIT_WITHOUT_WEAKREFS
+            closure.release()
+            #endif
+        }
+    }
+
+    func testReleasingOneshotClosureTwiceKeepsOtherClosures() {
+        checkClosuresSurvive {
+            (0..<50).map { _ in
+                let closure = JSOneshotClosure { _ in .undefined }
+                closure.release()
+                return { closure.release() }
+            }
+        }
+        checkClosuresSurvive {
+            (0..<50).map { _ in
+                let closure = JSOneshotClosure { _ in .undefined }
+                _ = closure()
+                return { closure.release() }
+            }
+        }
+    }
+
+    func testCallingReleasedOneshotClosureThrows() {
+        let released = (0..<50).map { _ in
+            let closure = JSOneshotClosure { _ in .undefined }
+            _ = closure()
+            return closure
+        }
+        let closures = (0..<200).map { _ in JSClosure { _ in .number(1) } }
+        for closure in released { XCTAssertThrowsError(try closure.throws()) }
+        withExtendedLifetime(closures) {}
+        #if JAVASCRIPTKIT_WITHOUT_WEAKREFS
+        for closure in closures { closure.release() }
+        #endif
+    }
+
+    func testDroppingFiredTimerKeepsOtherClosures() async throws {
+        var timers: [JSTimer?] = (0..<50).map { _ in JSTimer(millisecondsDelay: 0) {} }
+        try await Task.sleep(for: .milliseconds(50))
+        checkClosuresSurvive {
+            timers.indices.map { index in { timers[index] = nil } }
+        }
+    }
+
+    #if !JAVASCRIPTKIT_WITHOUT_WEAKREFS
+    private final class ReleaseCounter {
+        var count = 0
+    }
+
+    private final class ReleaseTracker {
+        let counter: ReleaseCounter
+        let onRelease: () -> Void
+        init(_ counter: ReleaseCounter, onRelease: @escaping () -> Void = {}) {
+            self.counter = counter
+            self.onRelease = onRelease
+        }
+        deinit {
+            counter.count += 1
+            onRelease()
+        }
+    }
+
+    private func collectGarbage() async throws {
+        guard let gc = JSObject.global.gc.function else {
+            throw XCTSkip("Missing --expose-gc flag")
+        }
+        for _ in 0..<100 {
+            gc()
+            // Tick the event loop to allow the garbage collector to run finalizers
+            // registered by FinalizationRegistry.
+            try await Task.sleep(for: .milliseconds(0))
+        }
+    }
+
+    func testClosureIsReleasedWhenUnreachable() async throws {
+        let counter = ReleaseCounter()
+        func makeClosure() -> JSClosure {
+            let tracker = ReleaseTracker(counter)
+            return JSClosure { _ in withExtendedLifetime(tracker) { .number(1) } }
+        }
+
+        // Neither side keeps these.
+        for _ in 0..<100 { _ = makeClosure() }
+        // JavaScript keeps this one, and Swift does not.
+        let holder = JSObject()
+        holder["closure"] = makeClosure().jsValue
+        // Swift keeps this one, and JavaScript does not.
+        var kept: JSClosure? = makeClosure()
+
+        try await collectGarbage()
+        XCTAssertEqual(counter.count, 100)
+        XCTAssertEqual(holder["closure"].function!(), .number(1))
+        XCTAssertEqual(kept?(), .number(1))
+
+        holder["closure"] = .undefined
+        kept = nil
+        try await collectGarbage()
+        XCTAssertEqual(counter.count, 102)
+    }
+
+    func testReleasedClosureMayUseClosures() async throws {
+        let counter = ReleaseCounter()
+        func makeClosure() {
+            let tracker = ReleaseTracker(counter) { _ = JSClosure { _ in .undefined } }
+            _ = JSClosure { _ in withExtendedLifetime(tracker) { .undefined } }
+        }
+        makeClosure()
+        try await collectGarbage()
+        XCTAssertEqual(counter.count, 1)
+    }
+    #endif
 }
