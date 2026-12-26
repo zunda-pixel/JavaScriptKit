@@ -17,6 +17,7 @@ public protocol JSClosureProtocol: JSValueCompatible {
 /// for optimized memory management when compared to the common `JSClosure`.
 public class JSOneshotClosure: JSObject, JSClosureProtocol {
     private var hostFuncRef: JavaScriptHostFuncRef = 0
+    private var alternative: JSOneshotClosure?
 
     public init(
         file: String = #fileID,
@@ -96,6 +97,20 @@ public class JSOneshotClosure: JSObject, JSClosureProtocol {
     /// After calling `release`, calling this function from JavaScript will fail.
     public func release() {
         JSClosure.sharedClosures.wrappedValue[hostFuncRef] = nil
+        if let alternative {
+            self.alternative = nil
+            alternative.alternative = nil
+            alternative.release()
+        }
+    }
+
+    /// Releases both closures as soon as one of them is called or released.
+    ///
+    /// Use this for a pair of which JavaScript calls only one, such as the handlers of a promise.
+    /// The other one would never release itself.
+    func releaseTogether(with alternative: JSOneshotClosure) {
+        self.alternative = alternative
+        alternative.alternative = self
     }
 }
 
@@ -142,7 +157,13 @@ public class JSClosure: JSObject, JSClosureProtocol {
 
         subscript(_ key: JavaScriptHostFuncRef) -> Entry? {
             get { storage[key] }
-            set { storage[key] = newValue }
+            set {
+                // What the closure captured may use closures in its `deinit`, so it must not end
+                // while `storage` is being modified.
+                let previous = storage[key]
+                storage[key] = newValue
+                withExtendedLifetime(previous) {}
+            }
         }
     }
 
