@@ -17,6 +17,9 @@ public final class JSPromise: JSBridgedClass {
     }
 
     /// This private initializer assumes that the passed object is a JavaScript `Promise`
+    ///
+    /// The methods of `JSPromise` can call its `then` more than once. That is safe for a `Promise`, but
+    /// another object with a `then` method may do its work again each time.
     public init(unsafelyWrapping object: JSObject) {
         jsObject = object
     }

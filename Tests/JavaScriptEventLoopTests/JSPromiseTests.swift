@@ -187,7 +187,7 @@ final class JSPromiseTests: XCTestCase {
                 _ = try await attach(JSPromise.reject("reason")).value
                 XCTFail("The promise must stay rejected")
             } catch {
-                XCTAssertEqual((error as? JSException)?.thrownValue, .string("reason"))
+                XCTAssertEqual(error.thrownValue, .string("reason"))
             }
             XCTAssertEqual(counter.count, 1)
 
